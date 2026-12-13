@@ -1,0 +1,339 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<base target="_top">
+<meta charset="UTF-8">
+<!--
+  ROPE v1 実験版　画面（index.html）
+  画面は2つだけ：
+    一覧画面 … タスクを1クリックで選ぶと、そのまま開始。選ばなければ［空白で始める］
+    実行画面 … 6つのフェーズがボタンなしで自動で進む。音と表示で知らせる
+  ポップアップ・確認ダイアログは1つも出さない。
+-->
+<style>
+  :root { --bg:#0f0f10; --card:#1a1a1b; --accent:#00ffcc; --sub:#9a9a9a; --warn:#ff8a65; --blue:#4a9eff; }
+  html, body { margin:0; background:var(--bg); color:#e0e0e0; font-family:sans-serif; }
+  .wrap { max-width:520px; margin:0 auto; padding:16px; box-sizing:border-box; }
+  h1 { font-size:20px; margin:0 0 4px; letter-spacing:2px; }
+  .sync { font-size:13px; color:var(--sub); display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  button { font:inherit; cursor:pointer; }
+  .small-btn { background:#2a2a2b; color:#ddd; border:1px solid #444; border-radius:6px; padding:4px 10px; font-size:13px; }
+  .blank { width:100%; margin:14px 0 10px; padding:14px; background:#2a2a2b; color:#fff; border:1px dashed #555; border-radius:10px; font-size:16px; }
+  ul { list-style:none; margin:0; padding:0; }
+  li.group { font-size:12px; color:var(--sub); padding:14px 4px 6px; }
+  li.empty { color:var(--sub); padding:20px; text-align:center; }
+  .task { width:100%; text-align:left; background:var(--card); color:#eee; border:1px solid #333; border-radius:10px; padding:12px 14px; margin-bottom:8px; display:flex; flex-direction:column; gap:4px; }
+  .task:hover { border-color:var(--blue); }
+  .task span { font-size:17px; }
+  .task small { font-size:12px; color:var(--sub); }
+  footer { margin-top:16px; font-size:13px; display:flex; justify-content:space-between; gap:8px; flex-wrap:wrap; }
+  footer a { color:var(--blue); }
+  #run-task { font-size:20px; font-weight:bold; text-align:center; margin-top:8px; }
+  #run-notes { white-space:pre-wrap; font-size:14px; color:#ccc; background:var(--card); border:1px solid #333; border-radius:8px; padding:10px 12px; margin-top:10px; max-height:160px; overflow-y:auto; }
+  #version { color:#555; font-size:11px; text-align:right; margin-top:12px; }
+  #done-row { display:block; text-align:center; margin:10px 0 0; font-size:15px; }
+  #done-row input { width:20px; height:20px; vertical-align:middle; }
+  #done-msg { text-align:center; font-size:13px; color:var(--sub); min-height:1.4em; }
+  #phase-name { text-align:center; font-size:32px; font-weight:bold; color:#ffcc00; margin-top:16px; }
+  #timer { text-align:center; font-size:72px; font-weight:200; color:var(--accent); letter-spacing:-2px; }
+  #phase-msg { text-align:center; font-size:16px; color:#bbb; min-height:1.5em; }
+  #phase-bar { display:flex; gap:4px; padding:0; margin:20px 0; }
+  #phase-bar li { flex:1; text-align:center; font-size:11px; padding:6px 0; border-radius:4px; background:#222; color:#666; }
+  #phase-bar li.done { background:#1f3b34; color:#7fbfaf; }
+  #phase-bar li.now { background:var(--accent); color:#000; font-weight:bold; }
+  .stop { display:block; margin:24px auto 0; background:none; color:var(--sub); border:1px solid #444; border-radius:8px; padding:8px 20px; }
+  .err { color:var(--warn); }
+  [hidden] { display:none !important; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <!-- 一覧画面 -->
+  <div id="list-view">
+    <h1>ROPE</h1>
+    <div class="sync">
+      <span id="sync-status">同期していません</span>
+      <button id="sync-btn" class="small-btn">更新</button>
+    </div>
+    <button id="blank-btn" class="blank">タスクを選ばずに始める（空白）</button>
+    <ul id="task-list"></ul>
+    <footer>
+      <a id="tasks-link" target="_blank" rel="noopener">Google Tasksを開いて、登録する・期限を切る</a>
+      <button id="sound-btn" class="small-btn">音を試す</button>
+    </footer>
+    <div id="version"></div>
+  </div>
+
+  <!-- 実行画面 -->
+  <div id="run-view" hidden>
+    <div id="run-task"></div>
+    <div id="run-notes" hidden></div>
+    <label id="done-row"><input type="checkbox" id="done-check"> 完了にする</label>
+    <div id="done-msg"></div>
+    <div id="phase-name"></div>
+    <div id="timer">00:00</div>
+    <div id="phase-msg"></div>
+    <ol id="phase-bar"></ol>
+    <button id="stop-btn" class="stop">中断する</button>
+  </div>
+
+</div>
+
+<script>
+// ===== 設定（ここを変えれば動きが変わる） =====
+
+// フェーズ。私用版（openrope.txt）の名前・時間・文言をそのまま据え置き。
+const PHASES = [
+  { name: 'Scout', min: 1,  msg: '解像度を上げよ。' },
+  { name: 'Rush',  min: 20, msg: '集中。完璧を求めるな。' },
+  { name: 'Pass',  min: 3,  msg: '中継。粗くても投げろ。' },
+  { name: 'Knot',  min: 2,  msg: '結び目。積み残しを凝視せよ。' },
+  { name: 'Clean', min: 1,  msg: '戦場を清めよ。' },
+  { name: 'Brief', min: 3,  msg: '完全に離れよ。' }
+];
+
+// 音。高さ（Hz）と大きさ（0〜1）。
+const SOUND = { phaseHz: 880, endHz: 660, volume: 0.2 };
+
+// 一覧の下に出すGoogle Tasksへのリンク。
+const TASKS_URL = 'https://tasks.google.com/';
+
+// 文言
+const TEXT = {
+  blankTitle: '空白（タスクを選ばずに）',
+  noDueHeader: '期限なし（Google Tasksで期限を切ると、上に並びます）',
+  noTasks: '未完了のタスクはありません'
+};
+
+
+// ===== 状態 =====
+let tasks = [];       // 一覧に出しているタスク
+let run = null;       // 実行中の情報 { task, startAt, phase, timerId, sounds }
+let audioCtx = null;  // 音を鳴らす装置
+const $ = function (id) { return document.getElementById(id); };
+
+
+// ===== ログ（失敗しても画面には何も出さない） =====
+function log(name, detail, ms) {
+  google.script.run.withFailureHandler(function () {}).logEvent(name, detail || '', ms === undefined ? '' : ms);
+}
+
+
+// ===== 音 =====
+// 開始時に、全フェーズの切り替わりの音を「音の時計」に予約しておく。
+// ブラウザは裏に回ったタブの時計を遅らせるが、音の時計は遅れにくいため。
+function ensureAudio() {
+  if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  if (audioCtx.state === 'suspended') audioCtx.resume();
+  return audioCtx;
+}
+function beepAt(when, hz, seconds) {
+  const ctx = ensureAudio();
+  const osc = ctx.createOscillator();
+  const gain = ctx.createGain();
+  osc.frequency.value = hz;
+  gain.gain.value = SOUND.volume;
+  osc.connect(gain);
+  gain.connect(ctx.destination);
+  osc.start(when);
+  osc.stop(when + seconds);
+  return { osc: osc, gain: gain };
+}
+function cancelSounds(list) {
+  (list || []).forEach(function (s) {
+    try { s.gain.disconnect(); } catch (e) {}
+    try { s.osc.stop(); } catch (e) {}
+  });
+}
+
+
+// ===== 同期（開いたとき・［更新］のときだけ。定期的には呼ばない） =====
+function sync() {
+  const t0 = Date.now();
+  $('sync-status').textContent = '同期中…';
+  $('sync-status').className = '';
+  google.script.run
+    .withSuccessHandler(function (res) {
+      tasks = res.tasks;
+      const time = new Date(res.syncedAt).toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' });
+      $('sync-status').textContent = '最終同期 ' + time + '（' + tasks.length + '件）';
+      $('version').textContent = '版 ' + res.version;
+      renderList();
+      log('sync_ok', String(tasks.length), Date.now() - t0);
+    })
+    .withFailureHandler(function (err) {
+      $('sync-status').textContent = '同期に失敗しました。［更新］でもう一度。（' + err.message + '）';
+      $('sync-status').className = 'err';
+      log('sync_fail', err.message, Date.now() - t0);
+    })
+    .getTasks();
+}
+
+
+// ===== 一覧画面 =====
+function renderList() {
+  const ul = $('task-list');
+  ul.innerHTML = '';
+  if (!tasks.length) {
+    const li = document.createElement('li');
+    li.className = 'empty';
+    li.textContent = TEXT.noTasks;
+    ul.appendChild(li);
+    return;
+  }
+  let headerShown = false;
+  tasks.forEach(function (t) {
+    if (!t.due && !headerShown) {
+      headerShown = true;
+      const h = document.createElement('li');
+      h.className = 'group';
+      h.textContent = TEXT.noDueHeader;
+      ul.appendChild(h);
+    }
+    const li = document.createElement('li');
+    const b = document.createElement('button');
+    b.className = 'task';
+    const title = document.createElement('span');
+    title.textContent = t.title; // textContent なので、タスク名に記号があっても安全
+    const meta = document.createElement('small');
+    meta.textContent = (t.due ? t.due.slice(5).replace('-', '/') + '　' : '') + t.listTitle;
+    b.appendChild(title);
+    b.appendChild(meta);
+    b.onclick = function () { start(t); }; // 1クリックで選んで、そのまま開始
+    li.appendChild(b);
+    ul.appendChild(li);
+  });
+}
+
+
+// ===== 実行画面 =====
+function start(task) {
+  const ctx = ensureAudio(); // クリックの瞬間に音の装置を起こす（ブラウザの決まり）
+  const base = ctx.currentTime;
+  const sounds = [beepAt(base + 0.05, SOUND.phaseHz, 0.15)]; // 開始の合図
+  let acc = 0;
+  PHASES.forEach(function (p, i) {
+    acc += p.min * 60;
+    if (i === PHASES.length - 1) {
+      [0, 0.4, 0.8].forEach(function (d) { sounds.push(beepAt(base + acc + d, SOUND.endHz, 0.25)); }); // 終わりは3回
+    } else {
+      sounds.push(beepAt(base + acc, SOUND.phaseHz, 0.3)); // 切り替わりは1回
+    }
+  });
+
+  run = { task: task, startAt: Date.now(), phase: -1, sounds: sounds, timerId: null };
+
+  $('run-task').textContent = task ? task.title : TEXT.blankTitle;
+  $('run-notes').textContent = task ? task.notes : '';   // メモは表示だけ。書き込まない
+  $('run-notes').hidden = !(task && task.notes);
+  $('done-row').hidden = !task;
+  $('done-check').checked = false;
+  $('done-check').disabled = false;
+  $('done-msg').textContent = '';
+  $('list-view').hidden = true;
+  $('run-view').hidden = false;
+
+  log('start', task ? 'task' : 'blank');
+  run.timerId = setInterval(tick, 500);
+  tick();
+}
+
+// 開始時刻からの経過で、今どのフェーズかを毎回計算する（1秒ずつ引き算しない）
+function tick() {
+  if (!run) return;
+  const elapsed = (Date.now() - run.startAt) / 1000;
+  let end = 0;
+  let idx = PHASES.length;
+  for (let i = 0; i < PHASES.length; i++) {
+    end += PHASES[i].min * 60;
+    if (elapsed < end) { idx = i; break; }
+  }
+  if (idx >= PHASES.length) { finish(); return; }
+  if (idx !== run.phase) {
+    run.phase = idx;
+    showPhase(idx);
+    log('phase', PHASES[idx].name);
+  }
+  $('timer').textContent = mmss(Math.ceil(end - elapsed));
+}
+
+function showPhase(idx) {
+  $('phase-name').textContent = PHASES[idx].name;
+  $('phase-msg').textContent = PHASES[idx].msg;
+  const bar = $('phase-bar');
+  bar.innerHTML = '';
+  PHASES.forEach(function (p, i) {
+    const li = document.createElement('li');
+    li.textContent = p.name;
+    li.className = i < idx ? 'done' : (i === idx ? 'now' : '');
+    bar.appendChild(li);
+  });
+}
+
+function finish() {
+  log('finish', '');
+  endRun(false); // 終わりの音は予約済みなので消さない
+}
+
+function abort() {
+  if (!run) return;
+  log('abort', run.phase >= 0 ? PHASES[run.phase].name : '');
+  endRun(true);
+}
+
+function endRun(silence) {
+  if (!run) return;
+  clearInterval(run.timerId);
+  if (silence) cancelSounds(run.sounds);
+  run = null;
+  $('run-view').hidden = true;
+  $('list-view').hidden = false;
+}
+
+function mmss(sec) {
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0');
+}
+
+
+// ===== 完了（チェックした瞬間に書き込む。タイマーは止めない） =====
+function onDoneChange(e) {
+  if (!e.target.checked || !run || !run.task) return;
+  const t = run.task;
+  e.target.disabled = true;
+  $('done-msg').textContent = '書き込み中…';
+  $('done-msg').className = '';
+  google.script.run
+    .withSuccessHandler(function () {
+      $('done-msg').textContent = 'Google Tasksで完了にしました';
+      tasks = tasks.filter(function (x) { return x.id !== t.id; });
+      renderList();
+      log('complete_ok', '');
+    })
+    .withFailureHandler(function (err) {
+      $('done-msg').textContent = '完了にできませんでした。もう一度チェックしてください。（' + err.message + '）';
+      $('done-msg').className = 'err';
+      e.target.checked = false;
+      e.target.disabled = false;
+      log('complete_fail', err.message);
+    })
+    .completeTask(t.listId, t.id);
+}
+
+
+// ===== 起動 =====
+$('tasks-link').href = TASKS_URL;
+$('sync-btn').onclick = sync;
+$('blank-btn').onclick = function () { start(null); };
+$('stop-btn').onclick = abort;
+$('done-check').onchange = onDoneChange;
+$('sound-btn').onclick = function () { const c = ensureAudio(); beepAt(c.currentTime + 0.05, SOUND.phaseHz, 0.3); };
+document.addEventListener('visibilitychange', tick); // タブに戻ったら表示をすぐ直す
+
+log('open', '');
+sync();
+</script>
+</body>
+</html>
